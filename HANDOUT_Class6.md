@@ -1,166 +1,192 @@
 # Handout for Claude Code: Class 6 Lab, PriceCallMC
 
-Budget: 70 minutes. Python standard library only. Least code that passes; no classes, CLI, logging, options or unused helpers. Every number in the README must come from a run; report unfinished parts as unfinished.
+Goal: the smallest standard-library Python submission that is fast, numerically stable and survives hostile tests. Budget 70 minutes. All numbers below come from a prototype run (CPython 3.13); your run must reproduce them before anything is written into the README.
 
-## Deliverables
+## 1. Bar to beat
 
-All in `Submissions/YildirimTolgahan/Class6/` (touch nothing else in the repo):
+The earlier submissions in `Submissions/YildirimTolgahan/` were correct and fast, but large: Class 3 has 401 lines of code, 603 lines of tests, a 9 KB README, NumPy, a dataclass, `--quick`/`--slow` flags, tests that run 2 to 15 minutes and 3 MB of CSV; the folder as a whole is 9.5 MB with an audit tree and dashboards. This lab grades the opposite ("minimal, functioning code", "no bells and whistles").
+
+Keep from the earlier work: independent oracles, extreme-value tests, tests recorded as failing first, every figure taken from a run.
+
+Hard limits for this one:
+
+| Item | Limit |
+|---|---|
+| Files | exactly five, in `Submissions/YildirimTolgahan/Class6/` |
+| `mc.py` | at most 60 lines |
+| `test_mc.py` | at most 120 lines, whole suite under 15 seconds |
+| `bench.py` | at most 70 lines, under 1 minute |
+| `README.md` | at most 40 lines |
+| Not allowed | third-party packages, classes, dataclasses, argparse or flags, logging, plots, dashboards, audit or archive folders, type-checking of inputs, custom error messages beyond one short string |
+
+Touch nothing outside `Class6/`. If this handout is in the repository, `git rm` it in the submission commit.
+
+## 2. Files
 
 | File | Content |
 |---|---|
-| `mc.py` | `normal_draws`, `grid_draws`, `black_scholes_call`, `price_call_mc_sums`, `price_call_mc` (Welford) |
-| `test_mc.py` | `unittest`, each test runs against both pricer versions |
+| `mc.py` | `normal_draws`, `grid_draws`, `black_scholes_call`, `price_call_mc_sums`, `price_call_mc` |
+| `test_mc.py` | `unittest`; shared tests loop over both pricers with `subTest` |
 | `bench.py` | timing, accuracy, grid comparison; writes `results.csv` |
-| `results.csv` | raw benchmark rows |
-| `README.md` | how to run, what changed sums → Welford, grid answers, AI record, commit id |
+| `results.csv` | raw rows from `bench.py` |
+| `README.md` | run commands, what changed and why, grid answers, AI record, commit id |
 
-## Order of work
+## 3. Order of work
 
-1. Write `test_mc.py` and stubs that raise `NotImplementedError`; run and confirm the tests fail (15 min).
-2. Implement the draws, Black–Scholes and the sums pricer; run all tests (12 min).
-3. Add the Welford pricer; rerun the unchanged tests on both (8 min).
-4. Add `grid_draws` and the grid comparison (15 min).
-5. Run `bench.py` and write the CSV (15 min).
-6. Write the README, commit, push (5 min).
+1. Tests plus stubs raising `NotImplementedError`; run, confirm failure, note it (15 min).
+2. Draws, Black–Scholes, sums pricer; all shared tests pass (12 min).
+3. Welford pricer; rerun the unchanged tests on both (8 min).
+4. `grid_draws` and grid comparison (10 min).
+5. `bench.py`, CSV (15 min).
+6. README, commit, push, record the commit id (10 min).
 
-## Algorithm
+## 4. Algorithm
 
-Shared setup, computed once outside the loop:
-
-```
-validate: 0 < S0, K, sigma, T < inf       (written as `not (0 < x < inf)`, so NaN is rejected too)
-a = S0 * exp((r - sigma²/2) * T)
-b = sigma * sqrt(T)
-d = exp(-r * T)
-```
-
-Per draw: `y = a * exp(b * z) - K`, floored at 0. Accumulate undiscounted payoffs and multiply by `d` once at the end; it is faster and the constant-payoff case stays exact.
-
-**Version 1, running sums** (`price_call_mc_sums`):
+Shared setup, once per call and before `draws` is touched:
 
 ```
-m, s, s2 = 0, 0.0, 0.0
-for z in draws:  m += 1;  if y > 0: s += y; s2 += y*y
+if not (0 < S0 < inf and 0 < K < inf and 0 < sigma < inf and 0 < T < inf): raise ValueError
+a = S0 * exp((r - sigma*sigma/2) * T);  b = sigma * sqrt(T);  d = exp(-r * T)
+```
+
+Written this way the check also rejects NaN. Do not check `r`: zero and negative rates are legal. Payoffs are accumulated undiscounted; `d` is applied once at the end.
+
+**Version 1, `price_call_mc_sums`: the slide algorithm, literal.**
+
+```
+m = 0; s = s2 = 0.0
+for z in draws:
+    m += 1
+    y = a * exp(b * z) - K
+    if y > 0: s += y; s2 += y * y
 if m < 2: raise ValueError
 c = s / m
-return d*c, d*sqrt(max(s2 - m*c*c, 0.0) / (m-1) / m)
+return d * c, d * sqrt(max(s2 - m * c * c, 0.0) / (m - 1) / m)
 ```
 
-The `max(..., 0.0)` is required: rounding can make `s2 - m*c*c` slightly negative and `sqrt` would raise. Use `y*y`, not `y**2`.
+The clamp is required: `s2 - m*c*c` goes negative by rounding and `sqrt` raises.
 
-**Version 2, Welford** (`price_call_mc`, the submitted default):
-
-```
-k, mean, M = 0, 0.0, 0.0
-for z in draws:  k += 1; delta = y - mean; mean += delta/k; M += delta*(y - mean)
-if k < 2: raise ValueError
-return d*mean, d*sqrt(M / (k-1) / k)
-```
-
-`M` is a sum of non-negative terms, so no clamp is needed and there is no cancellation.
-
-**Rules that the mean tests will probe**
-
-- Validate parameters before touching `draws`. The pricer is a plain function, not a generator, so the error is raised at call time.
-- Iterate `draws` exactly once and count inside the loop. Never call `len()`, index, or `list()` on it: it may be a generator and must stay O(1) in memory.
-- Raise `ValueError` for bad parameters and for m < 2 (this covers empty input and one draw).
-- Integer draws such as `[0]*7` must work; `0.0` initial values make all arithmetic float.
-- An absurd draw (`b*z > 709`) makes `math.exp` raise `OverflowError`. Leave it; do not add handling.
-- Speed: bind `exp = math.exp` locally, build `NormalDist().inv_cdf` once at module level, no function call per draw other than `exp`.
-
-**Draw generators** (both are generators, both yield nothing for m = 0):
+**Version 2, `price_call_mc`: Welford on the positive payoffs, zeros merged at the end.**
 
 ```
-normal_draws(m, seed):  rnd = random.Random(seed).random
-                        per draw: u = rnd(); while u == 0.0: u = rnd(); yield INV(u)
-grid_draws(m):          for i in 1..m: yield INV((i - 0.5) / m)
+zs = log(K / a) / b                      # payoff is zero exactly when z <= zs
+m = k = 0; mean = M = 0.0
+for z in draws:
+    m += 1
+    if z <= zs: continue                 # no exp for out-of-the-money draws
+    y = a * exp(b * z) - K
+    k += 1; delta = y - mean; mean += delta / k; M += delta * (y - mean)
+if m < 2: raise ValueError
+M += k * (m - k) / m * mean * mean       # merge the m - k zero payoffs
+mean *= k / m
+return d * mean, d * sqrt(M / (m - 1) / m)
 ```
 
-Use a private `random.Random(seed)`, never the global `random` module state; otherwise "same seed, same result" breaks when tests interleave calls. `random()` never returns 1.0, so only 0 needs a redraw.
+Why this is the submitted default:
 
-**Black–Scholes**: `v = sigma*sqrt(T)`, `d1 = (log(S0/K) + (r + sigma²/2)*T) / v`, price `= S0*Φ(d1) - K*exp(-rT)*Φ(d1 - v)` with `NormalDist().cdf`. No input checks.
+- Stable: `M` only ever adds non-negative terms, so there is no cancellation and no clamp.
+- Fast: at m = 10⁶ it takes 0.074 s, against 0.111 s for plain Welford and 0.083 s for the sums version, because about half the draws skip `exp` and the update.
+- The merge line is the standard formula for combining two groups, here one group of `k` values with mean `mean` and one of `m − k` zeros. Explain it in one comment.
+- Write the test as `z <= zs: continue`, never `if z > zs:`; a NaN draw must reach the arithmetic and surface as NaN, not be counted as a zero.
 
-## Traps
+If the skip cannot be finished and explained in time, submit plain Welford (drop the `zs` lines and the merge, floor `y` at 0) and say so in the README.
 
-Each of these was checked against a prototype or read off the slides.
+**Draws** (generators; `INV = NormalDist().inv_cdf` built once at module level):
 
-**Reading the slides**
-- The PDF text loses superscripts: "K = 109" is K = 10⁹ and "105 draws" is 10⁵ draws. With K = 109 the estimate is not 0.
-- The standard error uses the sample variance (divide by m − 1), then divides by m, and is discounted. Only this reproduces 6.9217.
-- Do not validate `r`: zero and negative rates are legal. Only S0, K, sigma, T are checked.
-- sigma = 0 does not fail by itself in the Monte Carlo formula; without the explicit check it silently returns a price.
-- `price_call_mc` returns a 2-tuple of floats, nothing else. `grid_draws` takes only `m`.
+```
+normal_draws(m, seed): rnd = random.Random(seed).random
+                       repeat m times: u = rnd(); while u == 0.0: u = rnd(); yield INV(u)
+grid_draws(m):         for i in range(1, m + 1): yield INV((i - 0.5) / m)
+```
+
+**Black–Scholes**: `v = sigma*sqrt(T)`, `d1 = (log(S0/K) + (r + sigma*sigma/2)*T) / v`, price `S0*Φ(d1) − K*exp(−rT)*Φ(d1 − v)` with `NormalDist().cdf`. No input checks.
+
+## 5. Traps
+
+**Slides**
+- Superscripts are lost in copied text: "K = 109" means 10⁹, "105 draws" means 10⁵.
+- Standard error = discounted sample standard deviation (divide by m − 1) over √m. Only this gives 6.9217.
+- sigma = 0 does not fail on its own; without the explicit check it returns a price.
+- Return a 2-tuple of floats. `grid_draws` takes only `m`.
 
 **Draws**
-- Use exactly `random.Random(seed).random()` and `NormalDist().inv_cdf(u)`, one `u` per draw in order. `random.gauss`, `normalvariate`, `NormalDist.samples` or `random.seed` give different numbers and fail any test that compares draws against a reference.
-- Write `import random` and call `random.Random(seed)`, so a test can patch it to return 0. The redraw must be `while u == 0.0`, not `if`: verified with a fake generator returning 0, 0, 0.5.
-- Grid index runs 1..m with `(i − 0.5)/m`. Starting at 0 or using `i/m` hits u ≤ 0 or u = 1 and `inv_cdf` raises.
+- Exactly `random.Random(seed).random()` and `inv_cdf`, one `u` per draw in order. `gauss`, `normalvariate`, `NormalDist.samples` or `random.seed` give other numbers and break any reference comparison.
+- Use `import random` and call `random.Random(seed)` so a test can patch it. The redraw is a `while`: a fake source returning 0, 0, 0.5 must yield one draw, 0.0.
+- Grid index 1..m with `(i − 0.5)/m`; starting at 0 or using `i/m` makes `inv_cdf` raise.
 
 **Pricer**
-- On constant draws the sums version returns exactly 0 for the lab's seven-draw case, but not in general: over 2000 random constant inputs the raw `s2 − m·c²` was negative in 843 cases (crash without the clamp) and the clamped SE was nonzero in 867, up to 1.3e-4. Welford returned exactly 0.0 in all 2000.
-- Cancellation: with S0 = 1e6, K = 1, r = 0, sigma = 1e-7, 1000 draws (seed 7), the true SE is 0.0032667; sums gives 0.0032994 (1% off), Welford 0.0032667. Add both as new-case tests for Welford and state in the README that sums fails them. Do not patch the sums version beyond the clamp and do not loosen a tolerance to hide it; this failure is the reason for the revision.
-- Therefore `price_call_mc` must be the Welford version, since that is the name an external test calls.
-
-**Tests**
-- Expected values are hard-coded numbers found by hand, never computed by calling the code under test.
-- Coverage: assert the band 184..196, not 190; use 1.96 and the constant 9.9251.
-- Record in the README that the tests failed against the stubs before the implementation existed.
-
-**Grid questions**
-- Random draws with one seed do not show a clean rate: errors for seed 42 are 3.41, 0.021, 0.709, 0.016, 0.026. Read the random rate from the standard error (3.14, 1.57, 0.49, 0.144, 0.046, a factor √10 per step), not from these errors.
-- Against 9.9251 the last grid ratio collapses (0.00040 → 0.00008, factor 5) because 9.9251 is itself rounded by 4.6e-5. Against `black_scholes_call` the errors are 0.428, 0.0374, 0.00362, 0.000356, 0.0000355: a clean factor 10, rate 1/m.
-- Grid coverage: at m = 1000 the error is 0.0037 and the reported SE is 0.455, so the interval always contains the truth. The coverage test would report 200 of 200, not 95%.
+- Iterate `draws` once, count inside the loop; no `len()`, `list()` or indexing. It may be a generator.
+- Validation comes first: with sigma = 0 and a `draws` object whose `__iter__` raises, the result must be `ValueError`.
+- Integer draws (`[0] * 7`) must work.
+- `ValueError` for bad parameters, for one draw and for no draws.
+- A draw with `b*z > 709` raises `OverflowError` from `exp`. Leave it.
+- The sums version is only exact on the lab's seven-draw case. Over 2000 random constant inputs its raw variance was negative 843 times and the clamped standard error nonzero 867 times, up to 1.3e-4; Welford gave exactly 0.0 every time. With S0 = 1e6, K = 1, r = 0, sigma = 1e-7 the sums standard error is 1% off. State this in the README; do not hide it with a looser tolerance or patch version 1 beyond the clamp.
 
 **Benchmark**
-- Time estimation on a list built beforehand, the same list for both versions; timing a generator mixes in draw generation.
-- Keep all three repeats in the CSV, report the median; no printing or file writing inside a timed region.
-- Run `tracemalloc` after all timing, never during: it slows the loop several-fold. Build the list inside the traced region for the stored case.
+- Estimation is timed on a list built beforehand, the same list for both versions.
+- Nothing is printed or written inside a timed region; all three repeats go to the CSV.
+- `tracemalloc` runs after all timing.
 
-**Submission**
-- This handout sits at the repo root, which counts as modifying course folders. Remove it (`git rm HANDOUT_Class6.md`) in the submission commit.
-- The AI record must be truthful: this code is AI-assisted, and every line has to be explainable by the author.
-- Write only numbers a run produced into the README; mark anything not finished as unfinished.
+**Grid questions**
+- One seed shows no clean rate for random draws (errors 3.41, 0.021, 0.709, 0.016, 0.026); read the 1/√m rate from the standard error.
+- Against the rounded 9.9251 the last grid step drops by 5, not 10. Measure against `black_scholes_call` too.
 
-## Tests and verified expected values
+## 6. Tests
 
-Running case `S0=K=100, r=0.04, sigma=0.2, T=1`. These values were checked with a prototype of both versions:
+Running case `P = (100, 100, 0.04, 0.2, 1)`. Expected values are literals, never computed by the code under test.
 
-| Test | Expected | Tolerance |
-|---|---|---|
-| `black_scholes_call` | 9.9251 (9.925054) | 1e-4 |
-| Z = (0.5, −1, 1.5, 0, −0.5) | estimate 10.0849, SE 6.9217 | 1e-4 each |
-| Seven draws Z = 0 (also as ints) | estimate 1.9409, SE exactly 0.0 | 1e-4, `==` for SE |
-| K = 1e9, 1000 draws | (0.0, 0.0) | exact |
-| One draw, empty draws, sigma = 0, and S0, K, T ≤ 0, NaN | `ValueError` | |
-| Bad parameter with a generator as draws | raises, generator not consumed | |
-| Draws passed as generator vs list | identical result | exact |
-| Same seed twice | identical; different seed differs | exact |
-| Sums vs Welford, seed 42, m = 1e5 | agree | 1e-9 relative |
-| New case, Welford only: constant draws with other parameters | SE exactly 0.0 | `==` |
-| New case, Welford only: S0 = 1e6, K = 1, r = 0, sigma = 1e-7, `normal_draws(1000, 7)` | SE 0.0032667 | 1e-6 |
-| `normal_draws(10**5, 42)` | mean 0.00065, variance 1.0026, share < 1.96 = 0.97495 | see below |
-| Coverage, m = 1000, seeds 1..200 | 188 intervals contain 9.9251 | assert 184 ≤ n ≤ 196 |
+Shared, both pricers:
 
-Tolerances for the 1e5 draws, each about four standard deviations of the statistic: mean ±0.013 (sd = 1/√m = 0.0032), variance ±0.018 (sd = √(2/m) = 0.0045), share ±0.002 (sd = √(0.975·0.025/m) = 0.0005). The coverage band is 190 ± 2 sd with sd = √(200·0.95·0.05) = 3.1. Interval: `abs(est - 9.9251) <= 1.96 * se`.
+| Test | Expected |
+|---|---|
+| `black_scholes_call(*P)` | 9.9251 within 1e-4 |
+| Z = (0.5, −1, 1.5, 0, −0.5) | 10.0849 and 6.9217, each within 1e-4 |
+| `[0] * 7` and `[0.0] * 7` | 1.9409 within 1e-4; standard error `== 0.0` |
+| K = 1e9, `normal_draws(1000, 1)` | `(0.0, 0.0)` |
+| One draw; no draws; sigma = 0; S0, K, sigma, T each 0, negative, NaN | `ValueError` |
+| sigma = 0 with `draws` whose `__iter__` raises | `ValueError`, iterator untouched |
+| Generator against the same draws as a list | equal |
+| Same seed twice equal; seeds 1 and 2 differ | |
+| Oracle: 300 random parameter sets (seeded), m from 2 to 400; reference `d*fsum(ys)/m` and `d*statistics.stdev(ys)/sqrt(m)` from payoffs computed in the test | relative 1e-9 (prototype: worst 1.3e-14) |
+| Estimate non-increasing in K over (50, 90, 100, 110, 200), same draws | |
+| Coverage: m = 1000, seeds 1..200, `abs(est − 9.9251) <= 1.96*se` | count is 188; assert 184 ≤ count ≤ 196 |
 
-Run the same test bodies over both pricers with a loop and `subTest`. Never weaken an expected value to make a test pass.
+New cases, `price_call_mc` only (the README says version 1 fails the first two):
 
-## Benchmark (`bench.py`)
+| Test | Expected |
+|---|---|
+| Constant draws for 200 random (S0, z, m) | standard error `== 0.0` |
+| S0 = 1e6, K = 1, r = 0, sigma = 1e-7, `normal_draws(1000, 7)` | standard error 0.0032667 within 1e-6 |
+| Scale: (100c, 100c) for c in 1e-100, 1e-6, 1e6, 1e100 | estimate and standard error scale by c, relative 1e-12 |
 
-- m ∈ {1e3, 1e4, 1e5, 1e6}, seed 42, three repeats after one warm-up run at m = 1e3, `time.perf_counter`.
-- Phase `draws`: time `list(normal_draws(m, 42))`. Phase `estimate`: time the pricer on that stored list, for sums and Welford on the same list. Phase `total`: the sum of both.
-- Grid: m ∈ {10, 1e2, 1e3, 1e4, 1e5}, record |Ĉ − C| for grid and for random seed 42, plus the reported SE.
-- CSV columns: `version,m,seed,repeat,phase,seconds,estimate,standard_error`; version ∈ {sums, welford, grid}; seed empty for grid. Write the file after all timing; print only the medians, seconds per path, |error| and √m·SE.
-- Optional and last: `tracemalloc` peak at m = 1e6, generator vs list.
+Draws:
 
-Reference figures from the prototype, to sanity-check the run: m = 1e6 gives Ĉ = 9.91438, SE = 0.014402, √m·SE = 14.40; estimation takes about 0.11 s and draw generation about 0.13 s.
+| Test | Expected |
+|---|---|
+| `normal_draws(10**5, 42)` | mean within 0.013 of 0, variance within 0.018 of 1, share below 1.96 within 0.002 of 0.975 (prototype: 0.00065, 1.0026, 0.97495) |
+| `random.Random` patched to return 0, 0, 0.5 | one draw, 0.0 |
+| `list(grid_draws(4))` | symmetric about 0, increasing, first value `inv_cdf(0.125)` = −1.1503 within 1e-4 |
+| `normal_draws(0, 1)` and `grid_draws(0)` | empty |
 
-Grid errors against 9.9251: 0.428, 0.0375, 0.00366, 0.00040, 0.00008 for m = 10..1e5. Record the error against `black_scholes_call(...)` as well (see Traps).
+Tolerances are about four standard deviations of each statistic: mean 1/√m = 0.0032, variance √(2/m) = 0.0045, share √(0.975·0.025/m) = 0.0005. The coverage band is 190 ± 2·√(200·0.95·0.05) = 190 ± 6.
 
-## README answers to cover (a few lines each)
+## 7. Benchmark
 
-- Sums → Welford: what changed and why (cancellation in `s2 − m·Ĉ²`).
-- Grid: the error falls like 1/m, not 1/√m. The reported SE still shrinks like 1/√m and overstates the error, because the points are not independent; it is not a valid error measure. A seed has no meaning: the result is deterministic, so all 200 intervals are the same one and all contain the true value (200 of 200).
-- Twelve dimensions with 10 values each needs 10¹² points; a grid wins only in low dimension, which is why quasi-Monte Carlo uses low-discrepancy sequences instead of full grids.
-- AI record: which suggestions were accepted, corrected, rejected.
-- Commit id of the submission.
+- m in 10³, 10⁴, 10⁵, 10⁶; seed 42; one warm-up at 10³; three repeats; `time.perf_counter`.
+- Phases: `draws` (build the list), `estimate` (pricer on that list), `total` (their sum). Versions `sums` and `welford` use the same list.
+- Version `grid`: m in 10, 10², 10³, 10⁴, 10⁵, priced with `price_call_mc`; also price random draws (seed 42) at those m.
+- CSV header: `version,m,seed,repeat,phase,seconds,estimate,standard_error`. Seed is empty for grid. Written after all timing.
+- Printed summary only: median seconds and seconds per path per phase, estimate, standard error, |error| against 9.9251 and against Black–Scholes, √m × standard error.
+- Last and only if time remains: `tracemalloc` peak at 10⁶, generator against list.
+
+Check the run against the prototype: at m = 10⁶ the estimate is 9.91438, the standard error 0.014402 and √m × standard error 14.40. Grid errors against Black–Scholes are 0.428, 0.0374, 0.00362, 0.000356, 0.0000355.
+
+## 8. README, at most 40 lines
+
+- Run: `python -m unittest -v` and `python bench.py`, from the folder (works in PowerShell and bash).
+- Tests failed against the stubs before implementation: yes or no, as it happened.
+- Revision: sums to Welford with skipped zero payoffs; which tests version 1 fails and why (cancellation in `s2 − m·Ĉ²`); measured speed of both.
+- Grid: error falls like 1/m against 1/√m. The reported standard error assumes independent draws, so it overstates the grid error (0.455 reported against 0.0037 actual at m = 1000) and is not a valid error measure. A seed has no meaning; the coverage test would count 200 of 200.
+- Twelve dimensions at 10 values each need 10¹² points; grids only win in low dimension, which is why quasi-Monte Carlo uses low-discrepancy sequences.
+- AI record, truthful: accepted, corrected and rejected suggestions.
+- Unfinished parts named as unfinished. Commit id.
