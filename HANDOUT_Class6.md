@@ -6,7 +6,7 @@ Goal: the smallest standard-library Python submission that is fast, numerically 
 
 The earlier submissions in `Submissions/YildirimTolgahan/` were correct and fast, but large: Class 3 has 401 lines of code, 603 lines of tests, a 9 KB README, NumPy, a dataclass, `--quick`/`--slow` flags, tests that run 2 to 15 minutes and 3 MB of CSV; the folder as a whole is 9.5 MB with an audit tree and dashboards. This lab grades the opposite ("minimal, functioning code", "no bells and whistles").
 
-Keep from the earlier work: independent oracles, extreme-value tests, tests recorded as failing first, every figure taken from a run.
+Keep from the earlier work: hand-derived expected values, tests recorded as failing first, every figure taken from a run. Drop the long test batteries.
 
 Hard limits for this one:
 
@@ -14,8 +14,8 @@ Hard limits for this one:
 |---|---|
 | Files | exactly five, in `Submissions/YildirimTolgahan/Class6/` |
 | `mc.py` | at most 60 lines |
-| `test_mc.py` | at most 120 lines, whole suite under 15 seconds |
-| `bench.py` | at most 70 lines, under 1 minute |
+| `test_mc.py` | at most 70 lines, whole suite under 5 seconds |
+| `bench.py` | at most 60 lines, under 30 seconds |
 | `README.md` | at most 40 lines |
 | Not allowed | third-party packages, classes, dataclasses, argparse or flags, logging, plots, dashboards, audit or archive folders, type-checking of inputs, custom error messages beyond one short string |
 
@@ -133,40 +133,33 @@ grid_draws(m):         for i in range(1, m + 1): yield INV((i - 0.5) / m)
 
 ## 6. Tests
 
-Running case `P = (100, 100, 0.04, 0.2, 1)`. Expected values are literals, never computed by the code under test.
+Short checks only: every test is a few lines, no loops over random parameter sets, whole suite under 5 seconds. Running case `P = (100, 100, 0.04, 0.2, 1)`. Expected values are literals, never computed by the code under test.
 
-Shared, both pricers:
+Shared, both pricers (loop with `subTest`):
 
 | Test | Expected |
 |---|---|
 | `black_scholes_call(*P)` | 9.9251 within 1e-4 |
 | Z = (0.5, −1, 1.5, 0, −0.5) | 10.0849 and 6.9217, each within 1e-4 |
-| `[0] * 7` and `[0.0] * 7` | 1.9409 within 1e-4; standard error `== 0.0` |
+| `[0] * 7` | 1.9409 within 1e-4; standard error `== 0.0` |
 | K = 1e9, `normal_draws(1000, 1)` | `(0.0, 0.0)` |
-| One draw; no draws; sigma = 0; S0, K, sigma, T each 0, negative, NaN | `ValueError` |
-| sigma = 0 with `draws` whose `__iter__` raises | `ValueError`, iterator untouched |
-| Generator against the same draws as a list | equal |
-| Same seed twice equal; seeds 1 and 2 differ | |
-| Oracle: 300 random parameter sets (seeded), m from 2 to 400; reference `d*fsum(ys)/m` and `d*statistics.stdev(ys)/sqrt(m)` from payoffs computed in the test | relative 1e-9 (prototype: worst 1.3e-14) |
-| Estimate non-increasing in K over (50, 90, 100, 110, 200), same draws | |
+| One draw; no draws; sigma = 0; S0 = 0; K = −1; T = NaN | `ValueError` |
+| Same seed twice equal; a generator equals the same draws as a list | |
 | Coverage: m = 1000, seeds 1..200, `abs(est − 9.9251) <= 1.96*se` | count is 188; assert 184 ≤ count ≤ 196 |
 
-New cases, `price_call_mc` only (the README says version 1 fails the first two):
+New cases, `price_call_mc` only (the README says version 1 fails them):
 
 | Test | Expected |
 |---|---|
-| Constant draws for 200 random (S0, z, m) | standard error `== 0.0` |
+| `[0.3] * 9` with S0 = 7777, K = 1 | standard error `== 0.0` |
 | S0 = 1e6, K = 1, r = 0, sigma = 1e-7, `normal_draws(1000, 7)` | standard error 0.0032667 within 1e-6 |
-| Scale: (100c, 100c) for c in 1e-100, 1e-6, 1e6, 1e100 | estimate and standard error scale by c, relative 1e-12 |
 
 Draws:
 
 | Test | Expected |
 |---|---|
 | `normal_draws(10**5, 42)` | mean within 0.013 of 0, variance within 0.018 of 1, share below 1.96 within 0.002 of 0.975 (prototype: 0.00065, 1.0026, 0.97495) |
-| `random.Random` patched to return 0, 0, 0.5 | one draw, 0.0 |
-| `list(grid_draws(4))` | symmetric about 0, increasing, first value `inv_cdf(0.125)` = −1.1503 within 1e-4 |
-| `normal_draws(0, 1)` and `grid_draws(0)` | empty |
+| `list(grid_draws(4))` | first value −1.1503 within 1e-4, symmetric about 0 |
 
 Tolerances are about four standard deviations of each statistic: mean 1/√m = 0.0032, variance √(2/m) = 0.0045, share √(0.975·0.025/m) = 0.0005. The coverage band is 190 ± 2·√(200·0.95·0.05) = 190 ± 6.
 
